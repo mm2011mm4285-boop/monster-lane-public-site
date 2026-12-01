@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>モンスター・レーン 3Dシティ</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#07111f;color:#eaf7ff;font-family:system-ui,sans-serif}
+header{padding:12px;text-align:center;background:#10243a;font-weight:800;font-size:18px}
+#stage{width:100%;height:min(68vh,620px);min-height:360px;position:relative}
+canvas{display:block;width:100%;height:100%;touch-action:none}
+.secret-timer{position:absolute;z-index:5;top:14px;left:50%;transform:translateX(-50%);min-width:210px;text-align:center;padding:9px 16px;border:2px solid #ffe36a;border-radius:15px;background:rgba(5,18,32,.88);box-shadow:0 0 18px #ffe36a66;color:#fff2a6;font-weight:800;pointer-events:none}
+.secret-timer small{display:block;font-size:12px;letter-spacing:.08em;color:#c9eaff}
+.secret-timer strong{display:block;font-size:27px;line-height:1.2;font-variant-numeric:tabular-nums}
+#status{padding:8px;text-align:center;color:#bceaf2;font-size:14px}
+.controls{padding:8px;display:flex;gap:7px;justify-content:center;flex-wrap:wrap}
+button{border:1px solid #36dce5;border-radius:12px;background:#17354c;color:#fff;padding:11px 13px;font-weight:700;font-size:14px}
+button.active{background:#176b78;border-color:#fff}
+.joystick-wrap{display:flex;justify-content:center;align-items:center;padding:8px 0 14px}
+.joystick{width:190px;height:190px;border-radius:50%;border:3px solid #36dce5;background:radial-gradient(circle,#24465d 0%,#132b40 68%,#0b1b2c 100%);box-shadow:0 0 22px #12dce755,inset 0 0 18px #12dce733;position:relative;touch-action:none;user-select:none}
+.joystick:before{content:"";position:absolute;left:50%;top:50%;width:4px;height:78%;background:#477083;transform:translate(-50%,-50%);opacity:.5}
+.joystick:after{content:"";position:absolute;left:50%;top:50%;width:78%;height:4px;background:#477083;transform:translate(-50%,-50%);opacity:.5}
+.stick{position:absolute;width:66px;height:66px;left:50%;top:50%;transform:translate(-50%,-50%);border-radius:50%;background:linear-gradient(145deg,#54f4f1,#138b9a);border:3px solid #eaffff;box-shadow:0 4px 16px #0009;z-index:2;pointer-events:none}
+.joystick-label{position:absolute;inset:0;display:grid;place-items:center;color:#d9faff;font-size:12px;font-weight:700;pointer-events:none;z-index:1}
+.note{text-align:center;color:#9ebdce;font-size:12px;padding:4px 12px 16px}
+</style>
+</head>
+<body>
+<header>🌃 モンスター・レーン 3Dシティ</header>
+<div id="stage">
+<div class="secret-timer" aria-live="polite"><small>次のシークレットまで</small><strong id="secretTime">60:00</strong></div>
+</div>
+<div id="laneInfo" style="text-align:center;color:#ffe58a;font-size:14px;padding:5px 10px">中央レーンからモンスターが流れてくるよ！</div>
+<div class="controls" id="views">
+<button data-view="first">一人称</button><button data-view="third" class="active">三人称</button>
+<button data-view="top">上空</button><button data-view="free">自由視点</button>
+</div>
+<div id="status">三人称視点：キャラクターの後ろから見ているよ</div>
+<div class="joystick-wrap">
+<div class="joystick" id="joystick" aria-label="移動スティック">
+<div class="joystick-label">ここを指で動かして移動</div><div class="stick" id="stick"></div>
+</div></div>
+<div class="note">移動：丸いスティックを指でなぞる ／ 自由視点：ゲーム画面をドラッグ</div>
+<script type="module">
+import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js';
+const stage=document.getElementById('stage'),status=document.getElementById('status');
+const secretTime=document.getElementById('secretTime');
+const SECRET_CYCLE=60*60*1000;
+let secretCycleStart=Date.now(),secretFlashUntil=0;
+function updateSecretTimer(){
+ const elapsed=(Date.now()-secretCycleStart)%SECRET_CYCLE;
+ const remain=Math.ceil((SECRET_CYCLE-elapsed)/1000);
+ const mm=String(Math.floor(remain/60)).padStart(2,'0');
+ const ss=String(remain%60).padStart(2,'0');
+ secretTime.textContent=remain===3600?'60:00':`${mm}:${ss}`;
+ if(remain<=1){secretTime.textContent='出現！';secretFlashUntil=Date.now()+2500;}
+}
+setInterval(updateSecretTimer,250);updateSecretTimer();
+const scene=new THREE.Scene();scene.background=new THREE.Color(0x071321);scene.fog=new THREE.Fog(0x071321,35,100);
+const camera=new THREE.PerspectiveCamera(65,1,0.1,200);
+const renderer=new THREE.WebGLRenderer({antialias:true});renderer.setPixelRatio(Math.min(devicePixelRatio,2));stage.appendChild(renderer.domElement);
+scene.add(new THREE.HemisphereLight(0x9bdfff,0x172033,2));
+const light=new THREE.DirectionalLight(0xffffff,2.2);light.position.set(-12,25,15);scene.add(light);
+function mat(color,emissive=0x000000){return new THREE.MeshStandardMaterial({color,emissive,emissiveIntensity:.45,roughness:.55})}
+const floorMat=mat(0x172b3e),roadMat=mat(0x253c50),cyan=mat(0x12dce7,0x087b91),purple=mat(0x8d42df,0x491477),gold=mat(0xffd85c,0x805500);
+function box(x,y,z,sx,sy,sz,m){const o=new THREE.Mesh(new THREE.BoxGeometry(sx,sy,sz),m);o.position.set(x,y,z);scene.add(o);return o}
+box(0,-.35,0,48,.6,48,floorMat);
+for(let i=-22;i<=22;i+=4){box(i,-.02,0,.045,.04,46,mat(0x29465a));box(0,-.02,i,46,.04,.045,mat(0x29465a))}
+box(0,.02,0,5,.18,31,roadMat);
+for(let z=-14;z<=14;z+=3)box(0,.14,z,.7,.12,1.1,gold);
+const basePositions=[[-17,-17],[0,-19],[17,-17],[-17,0],[17,0],[-17,17],[0,19],[17,17]];
+basePositions.forEach((p,i)=>{
+ const [x,z]=p;box(x,.35,z,6,.7,5,roadMat);box(x,1.6,z,4.2,2.5,3.4,purple);
+ box(x,2.95,z,4.5,.25,3.7,cyan);box(x,3.3,z,2.6,.5,2.2,mat(0x203f58));
+ for(let n=-1;n<=1;n++)box(x+n*1.15,1.5,z-1.76,.45,1.25,.08,cyan);
+ const canvas=document.createElement('canvas');canvas.width=256;canvas.height=64;const cx=canvas.getContext('2d');
+ cx.fillStyle='#e9fbff';cx.font='bold 38px sans-serif';cx.textAlign='center';cx.fillText('基地 '+(i+1),128,46);
+ const tex=new THREE.CanvasTexture(canvas),label=new THREE.Mesh(new THREE.PlaneGeometry(3.3,.8),new THREE.MeshBasicMaterial({map:tex,transparent:true,side:THREE.DoubleSide}));
+ label.position.set(x,3.8,z);label.rotation.x=-Math.PI/2;scene.add(label);
+});
+for(let x=-22;x<=22;x+=6){box(x,.1,-23,2,.2,1,mat(0x294e68));box(x,.1,23,2,.2,1,mat(0x294e68))}
+
+// 中央レーンを自動で流れるオリジナルモンスター
+const laneMonsters=[];
+const monsterColors=[0xff6b8a,0x65e6bd,0xffc857,0x9b8cff,0x65bfff,0xff9f5a];
+let monsterSerial=0,spawnClock=0;
+function createLaneMonster(){
+ const colors=monsterColors;
+ const color=colors[monsterSerial%colors.length];
+ const group=new THREE.Group();
+ const bodyMat=mat(color,color);
+ const body=new THREE.Mesh(new THREE.SphereGeometry(.58,18,14),bodyMat);
+ body.scale.set(1,.88,1.05);body.position.y=.68;group.add(body);
+ const belly=new THREE.Mesh(new THREE.SphereGeometry(.34,16,12),mat(0xf4f7ff));
+ belly.scale.set(1,.75,.35);belly.position.set(0,.57,.48);group.add(belly);
+ const eyeMat=mat(0xffffff),pupilMat=mat(0x102033);
+ for(const ex of [-.2,.2]){
+  const eye=new THREE.Mesh(new THREE.SphereGeometry(.105,12,10),eyeMat);
+  eye.position.set(ex,.88,.48);group.add(eye);
+  const pupil=new THREE.Mesh(new THREE.SphereGeometry(.05,10,8),pupilMat);
+  pupil.position.set(ex,.88,.57);group.add(pupil);
+ }
+ const hornMat=mat(color,color);
+ for(const hx of [-.3,.3]){
+  const horn=new THREE.Mesh(new THREE.ConeGeometry(.13,.34,10),hornMat);
+  horn.position.set(hx,1.25,.02);horn.rotation.z=hx<0?.25:-.25;group.add(horn);
+ }
+ const footMat=mat(0x26374c);
+ for(const fx of [-.25,.25]){
+  const foot=new THREE.Mesh(new THREE.SphereGeometry(.14,10,8),footMat);
+  foot.position.set(fx,.15,.08);group.add(foot);
+ }
+ group.position.set((Math.random()-.5)*1.2,.05,-14.7);
+ scene.add(group);
+ laneMonsters.push({group,phase:Math.random()*Math.PI*2,speed:2.1+Math.random()*.7,name:'モンスター'+(++monsterSerial)});
+}
+for(let i=0;i<4;i++){createLaneMonster();laneMonsters[i].group.position.z=-14.5-i*6.8;}
+
+const avatar=new THREE.Group();scene.add(avatar);
+const body=new THREE.Mesh(new THREE.CapsuleGeometry(.48,.9,4,8),mat(0xffd45b));body.position.y=1;avatar.add(body);
+const head=new THREE.Mesh(new THREE.SphereGeometry(.38,16,12),mat(0xffe2ba));head.position.y=1.85;avatar.add(head);
+const marker=new THREE.Mesh(new THREE.ConeGeometry(.18,.45,12),cyan);marker.position.set(0,2.35,0);avatar.add(marker);
+avatar.position.set(0,0,10);
+let view='third',yaw=0,pitch=.25,dist=8,drag=false,lastX=0,lastY=0;
+let joyX=0,joyY=0,lastFrame=performance.now();
+const joystick=document.getElementById('joystick'),stick=document.getElementById('stick');
+let joyPointer=null;
+function updateStick(e){const r=joystick.getBoundingClientRect(),cx=r.left+r.width/2,cy=r.top+r.height/2;let dx=e.clientX-cx,dy=e.clientY-cy;const max=62,len=Math.hypot(dx,dy);if(len>max){dx=dx/len*max;dy=dy/len*max;}joyX=dx/max;joyY=dy/max;stick.style.left=`calc(50% + ${dx}px)`;stick.style.top=`calc(50% + ${dy}px)`;}
+function releaseStick(){joyPointer=null;joyX=0;joyY=0;stick.style.left='50%';stick.style.top='50%';}
+joystick.addEventListener('pointerdown',e=>{joyPointer=e.pointerId;joystick.setPointerCapture(e.pointerId);updateStick(e);});
+joystick.addEventListener('pointermove',e=>{if(joyPointer===e.pointerId)updateStick(e);});
+joystick.addEventListener('pointerup',e=>{if(joyPointer===e.pointerId)releaseStick();});
+joystick.addEventListener('pointercancel',releaseStick);
+function setView(v){view=v;document.querySelectorAll('[data-view]').forEach(b=>b.classList.toggle('active',b.dataset.view===v));
+ const names={first:'一人称視点：自分の目線',third:'三人称視点：キャラクターの後ろ',top:'上空視点：街全体を見下ろす',free:'自由視点：ドラッグで好きな角度'};
+ status.textContent=names[v];}
+document.querySelectorAll('[data-view]').forEach(b=>b.onclick=()=>setView(b.dataset.view));
+function move(d){const a=yaw;let dx=0,dz=0;if(d==='up'){dx=Math.sin(a);dz=-Math.cos(a)}if(d==='down'){dx=-Math.sin(a);dz=Math.cos(a)}if(d==='left'){dx=-Math.cos(a);dz=-Math.sin(a)}if(d==='right'){dx=Math.cos(a);dz=Math.sin(a)}
+ avatar.position.x=THREE.MathUtils.clamp(avatar.position.x+dx*1.25,-21,21);avatar.position.z=THREE.MathUtils.clamp(avatar.position.z+dz*1.25,-21,21);avatar.rotation.y=yaw;}
+document.querySelectorAll('[data-move]').forEach(b=>b.addEventListener('click',()=>move(b.dataset.move)));
+window.addEventListener('keydown',e=>{const k=e.key.toLowerCase();const d=({w:'up',arrowup:'up',s:'down',arrowdown:'down',a:'left',arrowleft:'left',d:'right',arrowright:'right'})[k];if(d){e.preventDefault();move(d)}});
+renderer.domElement.addEventListener('pointerdown',e=>{drag=true;lastX=e.clientX;lastY=e.clientY;renderer.domElement.setPointerCapture(e.pointerId)});
+renderer.domElement.addEventListener('pointerup',()=>drag=false);
+renderer.domElement.addEventListener('pointermove',e=>{if(!drag)return;const dx=e.clientX-lastX,dy=e.clientY-lastY;lastX=e.clientX;lastY=e.clientY;if(view==='free'||view==='third'){yaw-=dx*.006;pitch=THREE.MathUtils.clamp(pitch+dy*.004,-.2,1.1)}});
+renderer.domElement.addEventListener('wheel',e=>{dist=THREE.MathUtils.clamp(dist+e.deltaY*.015,3,35)});
+function resize(){const w=stage.clientWidth,h=stage.clientHeight;renderer.setSize(w,h,false);camera.aspect=w/h;camera.updateProjectionMatrix()}new ResizeObserver(resize).observe(stage);resize();
+function animate(){requestAnimationFrame(animate);
+ const now=performance.now(),dt=Math.min((now-lastFrame)/1000,.05);lastFrame=now;
+ spawnClock+=dt;if(spawnClock>3.2){spawnClock=0;createLaneMonster();}
+ for(let i=laneMonsters.length-1;i>=0;i--){const m=laneMonsters[i];m.group.position.z+=m.speed*dt;m.group.position.y=.08+Math.sin(now*.004+m.phase)*.12;m.group.rotation.y=Math.sin(now*.0015+m.phase)*.18;m.group.scale.y=1+Math.sin(now*.006+m.phase)*.045;if(m.group.position.z>15.8){scene.remove(m.group);laneMonsters.splice(i,1);}}
+ const mag=Math.hypot(joyX,joyY);
+ if(mag>.08){
+  const forwardX=Math.sin(yaw),forwardZ=-Math.cos(yaw),rightX=Math.cos(yaw),rightZ=Math.sin(yaw);
+  const vx=rightX*joyX-forwardX*joyY,vz=rightZ*joyX-forwardZ*joyY;
+  const len=Math.hypot(vx,vz)||1,speed=8*Math.min(1,mag);
+  avatar.position.x=THREE.MathUtils.clamp(avatar.position.x+(vx/len)*speed*dt,-21,21);
+  avatar.position.z=THREE.MathUtils.clamp(avatar.position.z+(vz/len)*speed*dt,-21,21);
+  avatar.rotation.y=Math.atan2(vx,-vz);
+ }
+ const target=avatar.position.clone();target.y+=1;
+ if(view==='first'){camera.position.set(avatar.position.x,avatar.position.y+2.05,avatar.position.z);camera.rotation.set(0,yaw,0)}
+ else if(view==='third'){const offset=new THREE.Vector3(Math.sin(yaw)*dist*.7,3+dist*.18,Math.cos(yaw)*dist*.7);camera.position.copy(target).add(offset);camera.lookAt(target)}
+ else if(view==='top'){camera.position.set(avatar.position.x,34,avatar.position.z+.01);camera.lookAt(avatar.position.x,0,avatar.position.z)}
+ else {const offset=new THREE.Vector3(Math.sin(yaw)*dist,Math.max(2,dist*Math.sin(pitch)+4),Math.cos(yaw)*dist);camera.position.copy(target).add(offset);camera.lookAt(target)}
+ renderer.render(scene,camera)}
+animate();
+</script>
+</body></html>
